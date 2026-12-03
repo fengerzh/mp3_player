@@ -102,6 +102,8 @@ class PlaybackService : Service() {
         var onTrackError: (() -> Unit)? = null
         /** 设备不支持所选倍速时的界面回调，回退到 1× 后触发 */
         var onSpeedUnsupported: (() -> Unit)? = null
+        /** 播放被暂停时的界面回调（含锁屏/通知栏/蓝牙断开等外部触发），用于同步播放按钮图标 */
+        var onPlaybackPaused: (() -> Unit)? = null
 
         fun play(context: Context, uri: Uri, positionMs: Int = 0, title: String? = null) {
             val intent = Intent(context, PlaybackService::class.java).apply {
@@ -417,6 +419,10 @@ class PlaybackService : Service() {
         persistPosition(currentPosition)
         setMediaPlaybackState(PlaybackStateCompat.STATE_PAUSED)
         updateNotification("已暂停")
+        // 通知界面同步按钮图标（蓝牙断开/锁屏/通知栏等外部暂停时界面不会自己更新）
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            onPlaybackPaused?.invoke()
+        }
     }
 
     /** 恢复播放时重新挂上锁屏刷新与 5 秒自动保存，否则暂停过一次后就再也不写盘了 */

@@ -177,6 +177,11 @@ class MainActivity : AppCompatActivity() {
             applySpeedUi(PlaybackStore.getSpeed())
             Toast.makeText(this, "设备不支持该倍速，已恢复 1×", Toast.LENGTH_SHORT).show()
         }
+        // 外部暂停（蓝牙断开/锁屏/通知栏）时同步按钮图标为三角形
+        PlaybackService.onPlaybackPaused = {
+            isPlaying = false
+            playPauseBtn.setImageResource(R.drawable.ic_play)
+        }
         updateHandler.post(updateRunnable)
 
         if (!Environment.isExternalStorageManager()) {
