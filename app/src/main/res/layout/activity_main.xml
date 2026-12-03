@@ -301,6 +301,62 @@
         </LinearLayout>
     </HorizontalScrollView>
 
+    <!-- 音量增益：− / 数值 / +，调节的是音频本身的分贝，不是系统音量 -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:paddingStart="20dp"
+        android:paddingEnd="20dp"
+        android:layout_marginBottom="12dp">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="音量"
+            android:textSize="12sp"
+            android:textColor="#8888A0"
+            android:layout_marginEnd="10dp" />
+
+        <TextView
+            android:id="@+id/gainMinusBtn"
+            android:layout_width="44dp"
+            android:layout_height="32dp"
+            android:gravity="center"
+            android:clickable="true"
+            android:focusable="true"
+            android:text="−"
+            android:textSize="18sp"
+            android:textColor="#2A6DF7"
+            android:background="@drawable/bg_speed_chip_normal" />
+
+        <TextView
+            android:id="@+id/gainValue"
+            android:layout_width="0dp"
+            android:layout_weight="1"
+            android:layout_height="32dp"
+            android:gravity="center"
+            android:text="0dB"
+            android:textSize="13sp"
+            android:textColor="#2A6DF7"
+            android:layout_marginStart="8dp"
+            android:layout_marginEnd="8dp"
+            android:background="@drawable/bg_small_button" />
+
+        <TextView
+            android:id="@+id/gainPlusBtn"
+            android:layout_width="44dp"
+            android:layout_height="32dp"
+            android:gravity="center"
+            android:clickable="true"
+            android:focusable="true"
+            android:text="+"
+            android:textSize="18sp"
+            android:textColor="#2A6DF7"
+            android:background="@drawable/bg_speed_chip_normal" />
+    </LinearLayout>
+
     <!-- Divider -->
     <View
         android:layout_width="match_parent"

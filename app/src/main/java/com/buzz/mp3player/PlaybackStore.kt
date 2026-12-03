@@ -9,6 +9,12 @@ object PlaybackStore {
 
     private const val MAX_RECENT_FOLDERS = 10
     private const val KEY_PLAYBACK_SPEED = "playback_speed"
+    private const val KEY_VOLUME_GAIN = "volume_gain_db"
+
+    /** 音量增益范围（dB）与步进，界面与 Service 共用同一套边界 */
+    const val GAIN_MIN_DB = -10
+    const val GAIN_MAX_DB = 12
+    const val GAIN_STEP_DB = 2
 
     fun init(context: Context) {
         prefs = context.getSharedPreferences("playback_positions", Context.MODE_PRIVATE)
@@ -75,6 +81,25 @@ object PlaybackStore {
         if (isSupportedSpeed(v)) return v
         saveSpeed(1.0f)
         return 1.0f
+    }
+
+    // ===== 音量增益（dB）=====
+    // 全局设置，切曲/换文件夹不重置。写权限只在 PlaybackService.setGain()，Activity 只读。
+
+    fun isValidGain(db: Int): Boolean = db in GAIN_MIN_DB..GAIN_MAX_DB
+
+    /** 写入增益。只允许 PlaybackService.setGain() 调用 */
+    fun saveGain(db: Int) {
+        prefs.edit().putInt(KEY_VOLUME_GAIN, db.coerceIn(GAIN_MIN_DB, GAIN_MAX_DB)).commit()
+    }
+
+    /** 读取增益。范围外的旧值/非法值自愈回 0dB */
+    fun getGain(): Int {
+        val v = prefs.getInt(KEY_VOLUME_GAIN, 0)
+        return if (isValidGain(v)) v else {
+            saveGain(0)
+            0
+        }
     }
 
     // ===== 最近播放过的文件夹 =====

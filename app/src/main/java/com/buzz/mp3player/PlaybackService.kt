@@ -5,9 +5,13 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioManager
 import android.media.MediaPlayer
+import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.IBinder
 import android.support.v4.media.MediaMetadataCompat
@@ -18,7 +22,18 @@ import android.util.Log
 class PlaybackService : Service() {
 
     private var player: MediaPlayer? = null
+    private var loudnessEnhancer: LoudnessEnhancer? = null
     var isPlayerActive: Boolean = false
+
+    /** 蓝牙/耳机断开广播接收器：收到 ACTION_AUDIO_BECOMING_NOISY 就暂停 */
+    private val becomingNoisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            // 只注册了 BECOMING_NOISY 一个 action，收到即视为音频/蓝牙设备断开
+            Log.i("PlaybackService", "收到音频设备断开广播，自动暂停")
+            if (isPlayerActive) pausePlayback()
+        }
+    }
+    private var receiverRegistered = false
 
     private var mediaSession: MediaSessionCompat? = null
     private var currentTitle: String = "MP3播放器"
@@ -76,6 +91,10 @@ class PlaybackService : Service() {
         /** 当前倍速（全局、持久化）。只允许 Service 内部更新，Activity 只读 */
         @Volatile
         var currentSpeed: Float = 1.0f
+
+        /** 当前音量增益 dB（全局、持久化）。只允许 Service 内部更新，Activity 只读 */
+        @Volatile
+        var currentGainDb: Int = 0
 
         var folderKey: String? = null
         var isActive: Boolean = false
@@ -142,23 +161,41 @@ class PlaybackService : Service() {
          * 切换倍速：先落盘（覆盖「Service 尚未启动」的冷启动场景），再让正在运行的 Service 应用到播放器。
          * 没有活跃播放器时不启动服务，等下次开播在 startPlayback() 里应用磁盘上的档位。
          */
-        fun setSpeed(context: Context, speed: Float) {
-            if (!PlaybackStore.isSupportedSpeed(speed)) return
-            PlaybackStore.saveSpeed(speed)
-            currentSpeed = speed
-            if (hasLivePosition) {
-                context.startService(Intent(context, PlaybackService::class.java).apply {
-                    action = "SPEED"
-                    putExtra("speed", speed)
-                })
-            }
+    fun setSpeed(context: Context, speed: Float) {
+        if (!PlaybackStore.isSupportedSpeed(speed)) return
+        PlaybackStore.saveSpeed(speed)
+        currentSpeed = speed
+        if (hasLivePosition) {
+            context.startService(Intent(context, PlaybackService::class.java).apply {
+                action = "SPEED"
+                putExtra("speed", speed)
+            })
         }
     }
 
+    /**
+     * 切换音量增益：先落盘（覆盖 Service 尚未启动的冷启动场景），再让正在运行的 Service 应用。
+     * 没有活跃播放器时不启动服务，等下次开播在 startPlayback() 里应用磁盘上的值。
+     */
+    fun setGain(context: Context, db: Int) {
+        if (!PlaybackStore.isValidGain(db)) return
+        PlaybackStore.saveGain(db)
+        currentGainDb = db
+        if (hasLivePosition) {
+            context.startService(Intent(context, PlaybackService::class.java).apply {
+                action = "GAIN"
+                putExtra("gain", db)
+            })
+        }
+    }
+}
+
     override fun onCreate() {
         super.onCreate()
-        // 进程重建后从磁盘恢复倍速（Activity 可能已经设置过，这里读到的仍是最新值）
+        // 进程重建后从磁盘恢复倍速与音量增益（Activity 可能已经设置过，这里读到的仍是最新值）
         currentSpeed = PlaybackStore.getSpeed()
+        currentGainDb = PlaybackStore.getGain()
+        registerBecomingNoisyReceiver()
         createNotificationChannel()
         initMediaSession()
         startForeground(1, buildNotification("等待播放"))
@@ -240,6 +277,12 @@ class PlaybackService : Service() {
                     if (isActive) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED
                 )
             }
+            "GAIN" -> {
+                val db = intent.getIntExtra("gain", 0)
+                currentGainDb = if (PlaybackStore.isValidGain(db)) db else 0
+                // 播放中立即生效；未播放时只更新静态值，开播时自动应用
+                if (isActive && player != null) applyGain()
+            }
             "STOP" -> {
                 stopPlayback()
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -265,6 +308,7 @@ class PlaybackService : Service() {
 
         player?.setOnErrorListener { mp, what, extra ->
             Log.i("PlaybackService", "OnErrorListener: what=$what extra=$extra")
+            releaseEnhancer()
             mp.release()
             player = null
             playerRef = null
@@ -303,6 +347,8 @@ class PlaybackService : Service() {
             isActive = true
             // 开播后应用全局倍速；设备不支持该档则回退 1× 并通知界面
             if (!applySpeed()) revertSpeedToNormal()
+            // 开播后挂载音量增益（新播放器需要重新绑定 audio session）
+            applyGain()
             // 开播即把真实起点写入磁盘（含切曲时的 0），进度由 Service 统一维护
             persistPosition(startPos)
 
@@ -316,6 +362,7 @@ class PlaybackService : Service() {
             autoSaveHandler.postDelayed(autoSaveRunnable, 5000)
         } catch (e: Exception) {
             Log.e("PlaybackService", "MediaPlayer exception: ${e.message}", e)
+            releaseEnhancer()
             player?.release()
             player = null
             playerRef = null
@@ -335,6 +382,8 @@ class PlaybackService : Service() {
         }
         isPlayerActive = false
         isActive = false
+        // 换曲/停止时先卸载音效，避免 enhancer 持有已释放的 audio session
+        releaseEnhancer()
         try {
             player?.stop()
             player?.release()
@@ -393,6 +442,51 @@ class PlaybackService : Service() {
     }
 
     /**
+     * 把 currentGainDb 应用到当前播放器。
+     * 正 dB：用 LoudnessEnhancer 数字放大（setTargetGain 单位是毫贝，1dB=100mB）；
+     * 零/负 dB：卸载 enhancer，用 MediaPlayer.setVolume 衰减（线性幅度 = 10^(dB/20)）。
+     * 某些机型不支持 LoudnessEnhancer，构造失败时降级为仅靠 setVolume（最多衰减，不放大）。
+     */
+    private fun applyGain() {
+        val p = player ?: return
+        val db = currentGainDb
+        try {
+            if (db > 0) {
+                if (loudnessEnhancer == null) {
+                    loudnessEnhancer = LoudnessEnhancer(p.audioSessionId)
+                }
+                loudnessEnhancer?.setTargetGain(db * 100)
+                loudnessEnhancer?.enabled = true
+                // 放大交给 enhancer，播放器音量保持在满幅
+                p.setVolume(1.0f, 1.0f)
+                Log.i("PlaybackService", "applyGain: +$db dB via LoudnessEnhancer")
+            } else {
+                // 关闭并释放 enhancer，避免它和 setVolume 叠加
+                releaseEnhancer()
+                val amplitude = Math.pow(10.0, db / 20.0).toFloat()
+                p.setVolume(amplitude, amplitude)
+                Log.i("PlaybackService", "applyGain: $db dB via setVolume($amplitude)")
+            }
+        } catch (e: Exception) {
+            // 设备不支持音效时降级：至少保证 0dB/负增益可用
+            Log.w("PlaybackService", "applyGain failed: ${e.message}")
+            releaseEnhancer()
+            if (db <= 0) {
+                val amplitude = Math.pow(10.0, db / 20.0).toFloat()
+                p.setVolume(amplitude, amplitude)
+            }
+        }
+    }
+
+    private fun releaseEnhancer() {
+        try {
+            loudnessEnhancer?.enabled = false
+            loudnessEnhancer?.release()
+        } catch (e: Exception) { }
+        loudnessEnhancer = null
+    }
+
+    /**
      * 把 currentSpeed 应用到 MediaPlayer，pitch 固定 1.0（不变调）。
      * 返回 false = 设备/编码明确不支持该档；状态类异常返回 true，
      * 由下一次 resumePlayback() 重试，避免把临时状态问题误报成「不支持」。
@@ -436,10 +530,30 @@ class PlaybackService : Service() {
         }
     }
 
+    /** 动态注册"音频设备不可用"广播； ACTION_AUDIO_BECOMING_NOISY 不受 Android 8+ 隐式广播限制，动态注册最稳 */
+    private fun registerBecomingNoisyReceiver() {
+        if (receiverRegistered) return
+        try {
+            // 只监听系统广播，用 EXPORTED 允许系统发出方的广播送达（含设备断开）
+            registerReceiver(
+                becomingNoisyReceiver,
+                IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+                Context.RECEIVER_EXPORTED
+            )
+            receiverRegistered = true
+        } catch (e: Exception) {
+            Log.w("PlaybackService", "注册断开广播失败: ${e.message}")
+        }
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
         super.onDestroy()
+        if (receiverRegistered) {
+            try { unregisterReceiver(becomingNoisyReceiver) } catch (e: Exception) { }
+            receiverRegistered = false
+        }
         lockscreenUpdateHandler.removeCallbacks(lockscreenUpdateRunnable)
         autoSaveHandler.removeCallbacks(autoSaveRunnable)
         mediaSession?.setActive(false)

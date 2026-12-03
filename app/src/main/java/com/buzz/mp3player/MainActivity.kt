@@ -29,6 +29,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var prevBtn: ImageButton
     private lateinit var nextBtn: ImageButton
     private lateinit var recentFoldersBtn: TextView
+    private lateinit var gainValueText: TextView
 
     /** 倍速档位与对应控件，顺序即界面从左到右的顺序。
      *  增删档位时同步 PlaybackStore.SUPPORTED_SPEEDS（合法值白名单） */
@@ -103,6 +104,16 @@ class MainActivity : AppCompatActivity() {
             }
         }
         applySpeedUi(PlaybackStore.getSpeed())
+
+        // 音量增益：点一次 ±2dB，Service 落盘并实时应用，界面只负责显示
+        gainValueText = findViewById(R.id.gainValue)
+        findViewById<TextView>(R.id.gainMinusBtn).setOnClickListener {
+            adjustGain(-PlaybackStore.GAIN_STEP_DB)
+        }
+        findViewById<TextView>(R.id.gainPlusBtn).setOnClickListener {
+            adjustGain(PlaybackStore.GAIN_STEP_DB)
+        }
+        applyGainUi(PlaybackStore.getGain())
 
         trackAdapter = TrackAdapter { index -> playTrackAt(index) }
         trackList.layoutManager = LinearLayoutManager(this)
@@ -462,6 +473,28 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** 点按 ± 调整增益，交给 Service 落盘+应用，界面只更新数字显示 */
+    private fun adjustGain(delta: Int) {
+        val current = PlaybackStore.getGain()
+        val next = (current + delta).coerceIn(PlaybackStore.GAIN_MIN_DB, PlaybackStore.GAIN_MAX_DB)
+        if (next == current) {
+            Toast.makeText(this, if (delta < 0) "已到最低音量" else "已到最高音量", Toast.LENGTH_SHORT).show()
+            return
+        }
+        PlaybackService.setGain(this, next)
+        applyGainUi(next)
+    }
+
+    /** 刷新增益数值：+4dB / 0dB / −6dB */
+    private fun applyGainUi(db: Int) {
+        val text = when {
+            db > 0 -> "+$db dB"
+            db < 0 -> "−${-db} dB"
+            else -> "0 dB"
+        }
+        gainValueText.text = text
+    }
+
     /**
      * 界面只负责恢复显示，绝不写进度。
      * 冷启动后播放器实例为空、内存位置为 0，任何在这里写盘的动作
@@ -470,6 +503,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         applySpeedUi(PlaybackStore.getSpeed())
+        applyGainUi(PlaybackStore.getGain())
         if (PlaybackService.isActive && PlaybackService.hasLivePosition && currentIndex >= 0 && currentIndex < currentFiles.size) {
             isPlaying = true
             playPauseBtn.setImageResource(R.drawable.ic_pause)
