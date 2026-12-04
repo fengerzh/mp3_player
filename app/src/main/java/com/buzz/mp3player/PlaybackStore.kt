@@ -13,7 +13,7 @@ object PlaybackStore {
 
     /** 音量增益范围（dB）与步进，界面与 Service 共用同一套边界 */
     const val GAIN_MIN_DB = -10
-    const val GAIN_MAX_DB = 12
+    const val GAIN_MAX_DB = 24
     const val GAIN_STEP_DB = 2
 
     fun init(context: Context) {
