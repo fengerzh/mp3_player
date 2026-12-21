@@ -2,41 +2,60 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
+    android:minHeight="52dp"
     android:orientation="horizontal"
     android:gravity="center_vertical"
     android:paddingStart="12dp"
     android:paddingEnd="12dp"
     android:paddingTop="10dp"
     android:paddingBottom="10dp"
-    android:layout_marginBottom="4dp"
+    android:layout_marginBottom="6dp"
     android:background="@drawable/bg_track_normal">
 
-    <!-- Track number / playing indicator -->
-    <TextView
-        android:id="@+id/trackIndex"
-        android:layout_width="28dp"
-        android:layout_height="28dp"
-        android:gravity="center"
-        android:textSize="12sp"
-        android:textColor="#8888A0"
-        android:layout_marginEnd="10dp" />
+    <!-- Track number or active playing/paused badge -->
+    <FrameLayout
+        android:layout_width="24dp"
+        android:layout_height="24dp"
+        android:layout_marginEnd="12dp">
+
+        <TextView
+            android:id="@+id/trackIndex"
+            android:layout_width="24dp"
+            android:layout_height="24dp"
+            android:gravity="center"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:textColor="#4E5268" />
+
+        <ImageView
+            android:id="@+id/trackStateIcon"
+            android:layout_width="24dp"
+            android:layout_height="24dp"
+            android:background="@drawable/bg_play_button"
+            android:padding="5dp"
+            android:scaleType="centerInside"
+            android:src="@drawable/ic_equalizer"
+            android:visibility="gone"
+            android:contentDescription="当前曲目状态" />
+    </FrameLayout>
 
     <TextView
         android:id="@+id/trackName"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:layout_weight="1"
-        android:textSize="15sp"
+        android:textSize="14sp"
         android:textColor="#1A1A2E"
-        android:maxLines="1"
-        android:ellipsize="middle" />
+        android:lineSpacingMultiplier="1.15"
+        android:maxLines="2"
+        android:ellipsize="end" />
 
     <TextView
         android:id="@+id/trackDuration"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:textSize="12sp"
-        android:textColor="#8888A0"
-        android:layout_marginStart="8dp" />
+        android:textColor="#4E5268"
+        android:layout_marginStart="10dp" />
 
 </LinearLayout>

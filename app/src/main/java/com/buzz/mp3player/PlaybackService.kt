@@ -36,7 +36,7 @@ class PlaybackService : Service() {
     private var receiverRegistered = false
 
     private var mediaSession: MediaSessionCompat? = null
-    private var currentTitle: String = "MP3播放器"
+    private var currentTitle: String = "随听"
 
     private val lockscreenUpdateHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val lockscreenUpdateRunnable = object : Runnable {
@@ -248,7 +248,7 @@ class PlaybackService : Service() {
         val dur = player?.duration ?: 0
         val metadata = MediaMetadataCompat.Builder()
             .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
-            .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, "MP3播放器")
+            .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, "随听")
             .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, dur.toLong())
             .build()
         mediaSession?.setMetadata(metadata)
@@ -261,7 +261,7 @@ class PlaybackService : Service() {
             "PLAY" -> {
                 val uriStr = intent.getStringExtra("uri") ?: return START_STICKY
                 val pos = intent.getIntExtra("position", 0)
-                val title = intent.getStringExtra("title") ?: "MP3播放器"
+                val title = intent.getStringExtra("title") ?: "随听"
                 startPlayback(Uri.parse(uriStr), pos, title)
             }
             "PAUSE" -> pausePlayback()
@@ -301,7 +301,7 @@ class PlaybackService : Service() {
         return START_STICKY
     }
 
-    private fun startPlayback(uri: Uri, positionMs: Int, title: String = "MP3播放器") {
+    private fun startPlayback(uri: Uri, positionMs: Int, title: String = "随听") {
         Log.i("PlaybackService", "startPlayback: uri=$uri, positionMs=$positionMs, title=$title")
         stopPlayback()
         player = MediaPlayer()
@@ -402,7 +402,7 @@ class PlaybackService : Service() {
      */
     private fun persistPosition(pos: Int) {
         val fk = folderKey ?: return
-        if (currentTitle.isEmpty() || currentTitle == "MP3播放器") return
+        if (currentTitle.isEmpty() || currentTitle == "随听" || currentTitle == "MP3播放器") return
         if (player == null) return
         if (pos < 0) return
         PlaybackStore.savePosition(fk, currentTitle, pos)

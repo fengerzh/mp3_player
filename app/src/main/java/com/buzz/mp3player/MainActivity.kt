@@ -1,35 +1,56 @@
 package com.buzz.mp3player
 
 import android.content.Intent
+import android.graphics.Color
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
+import android.util.Log
 import android.view.View
-import android.widget.*
+import android.widget.ImageButton
+import android.widget.LinearLayout
+import android.widget.SeekBar
+import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import java.io.File
-import android.util.Log
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var folderPathText: TextView
     private lateinit var trackList: RecyclerView
+    private lateinit var emptyState: View
     private lateinit var trackAdapter: TrackAdapter
     private lateinit var nowPlayingText: TextView
-    private lateinit var timeText: TextView
+    private lateinit var playStateText: TextView
+    private lateinit var playStateDot: View
+    private lateinit var trackPositionText: TextView
+    private lateinit var timeElapsedText: TextView
+    private lateinit var timeTotalText: TextView
     private lateinit var trackCountText: TextView
     private lateinit var seekBar: SeekBar
     private lateinit var playPauseBtn: ImageButton
     private lateinit var prevBtn: ImageButton
     private lateinit var nextBtn: ImageButton
-    private lateinit var recentFoldersBtn: TextView
+    private lateinit var rewindBtn: View
+    private lateinit var forwardBtn: View
+    private lateinit var locateCurrentBtn: View
+    private lateinit var playModeBtn: View
+    private lateinit var playModeText: TextView
+    private lateinit var recentFoldersBtn: View
+    private lateinit var pickFolderBtn: View
+    private lateinit var gainMinusBtn: TextView
+    private lateinit var gainPlusBtn: TextView
+    private lateinit var gainResetBtn: View
     private lateinit var gainValueText: TextView
+    private lateinit var gainHintText: TextView
+    private lateinit var gainWarningBanner: View
 
     /** 倍速档位与对应控件，顺序即界面从左到右的顺序。
      *  增删档位时同步 PlaybackStore.SUPPORTED_SPEEDS（合法值白名单） */
@@ -49,8 +70,12 @@ class MainActivity : AppCompatActivity() {
     private var currentDurationMs: Int = 0
     private var isPlaying: Boolean = false
     private var seekBarTracking: Boolean = false
+    private var playMode: Int = PlaybackStore.PLAY_MODE_SEQUENTIAL
 
     private val REQUEST_ALL_FILES = 1001
+    private val SKIP_BACK_MS = 15_000
+    private val SKIP_FORWARD_MS = 30_000
+    private val SAFE_GAIN_WARN_DB = 6
 
     private val updateHandler = android.os.Handler(android.os.Looper.getMainLooper())
 
@@ -60,9 +85,11 @@ class MainActivity : AppCompatActivity() {
                 val pos = PlaybackService.currentPosition
                 val dur = PlaybackService.duration
                 if (dur > 0) {
+                    currentDurationMs = dur
                     seekBar.max = dur
                     seekBar.progress = pos
-                    timeText.text = "${formatTime(pos)}/${formatTime(dur)}"
+                    timeElapsedText.text = formatTime(pos)
+                    timeTotalText.text = formatTime(dur)
                     nowPlayingText.text = currentFiles[currentIndex].name
                 } else {
                     nowPlayingText.text = currentFiles[currentIndex].name
@@ -85,14 +112,34 @@ class MainActivity : AppCompatActivity() {
 
         folderPathText = findViewById(R.id.folderPathText)
         trackList = findViewById(R.id.trackList)
+        emptyState = findViewById(R.id.emptyState)
         nowPlayingText = findViewById(R.id.nowPlayingText)
-        timeText = findViewById(R.id.timeText)
+        playStateText = findViewById(R.id.playStateText)
+        playStateDot = findViewById(R.id.playStateDot)
+        trackPositionText = findViewById(R.id.trackPositionText)
+        timeElapsedText = findViewById(R.id.timeElapsedText)
+        timeTotalText = findViewById(R.id.timeTotalText)
         trackCountText = findViewById(R.id.trackCountText)
         seekBar = findViewById(R.id.seekBar)
         playPauseBtn = findViewById(R.id.playPauseBtn)
         prevBtn = findViewById(R.id.prevBtn)
         nextBtn = findViewById(R.id.nextBtn)
+        rewindBtn = findViewById(R.id.rewindBtn)
+        forwardBtn = findViewById(R.id.forwardBtn)
+        locateCurrentBtn = findViewById(R.id.locateCurrentBtn)
+        playModeBtn = findViewById(R.id.playModeBtn)
+        playModeText = findViewById(R.id.playModeText)
         recentFoldersBtn = findViewById(R.id.recentFoldersBtn)
+        pickFolderBtn = findViewById(R.id.pickFolderBtn)
+
+        // 连续播放模式切换
+        playMode = PlaybackStore.getPlayMode()
+        applyPlayModeUi(playMode)
+        playModeBtn.setOnClickListener {
+            playMode = (playMode + 1) % 3
+            PlaybackStore.savePlayMode(playMode)
+            applyPlayModeUi(playMode)
+        }
 
         // 倍速分段按钮：写入由 PlaybackService 统一负责，界面只负责选中态与读盘恢复
         for ((speed, id) in speedOptions) {
@@ -105,13 +152,22 @@ class MainActivity : AppCompatActivity() {
         }
         applySpeedUi(PlaybackStore.getSpeed())
 
-        // 音量增益：点一次 ±2dB，Service 落盘并实时应用，界面只负责显示
+        // 音量增益：点一次 ±2dB，点中间数值归零，Service 落盘并实时应用
+        gainMinusBtn = findViewById(R.id.gainMinusBtn)
+        gainPlusBtn = findViewById(R.id.gainPlusBtn)
+        gainResetBtn = findViewById(R.id.gainResetBtn)
         gainValueText = findViewById(R.id.gainValue)
-        findViewById<TextView>(R.id.gainMinusBtn).setOnClickListener {
-            adjustGain(-PlaybackStore.GAIN_STEP_DB)
-        }
-        findViewById<TextView>(R.id.gainPlusBtn).setOnClickListener {
-            adjustGain(PlaybackStore.GAIN_STEP_DB)
+        gainHintText = findViewById(R.id.gainHintText)
+        gainWarningBanner = findViewById(R.id.gainWarningBanner)
+
+        gainMinusBtn.setOnClickListener { adjustGain(-PlaybackStore.GAIN_STEP_DB) }
+        gainPlusBtn.setOnClickListener { adjustGain(PlaybackStore.GAIN_STEP_DB) }
+        gainResetBtn.setOnClickListener {
+            if (PlaybackStore.getGain() != 0) {
+                PlaybackService.setGain(this, 0)
+                applyGainUi(0)
+                Toast.makeText(this, "增益已归零", Toast.LENGTH_SHORT).show()
+            }
         }
         applyGainUi(PlaybackStore.getGain())
 
@@ -119,7 +175,7 @@ class MainActivity : AppCompatActivity() {
         trackList.layoutManager = LinearLayoutManager(this)
         trackList.adapter = trackAdapter
 
-        findViewById<TextView>(R.id.pickFolderBtn).setOnClickListener {
+        pickFolderBtn.setOnClickListener {
             if (!Environment.isExternalStorageManager()) {
                 requestAllFilesAccess()
             } else {
@@ -131,16 +187,25 @@ class MainActivity : AppCompatActivity() {
             showRecentFoldersDialog()
         }
 
+        locateCurrentBtn.setOnClickListener {
+            if (currentIndex >= 0 && currentIndex < currentFiles.size) {
+                trackList.smoothScrollToPosition(currentIndex)
+            }
+        }
+
         playPauseBtn.setOnClickListener { togglePlayPause() }
         prevBtn.setOnClickListener { playPrev() }
         nextBtn.setOnClickListener { playNext() }
+        rewindBtn.setOnClickListener { skipBy(-SKIP_BACK_MS) }
+        forwardBtn.setOnClickListener { skipBy(SKIP_FORWARD_MS) }
 
         seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
                 if (fromUser && currentIndex >= 0 && currentIndex < currentFiles.size) {
                     // 拖动过程中就同步续播起点，避免松手事件未到达时位置回退
                     savedPositionMs = progress
-                    timeText.text = "${formatTime(progress)}/${formatTime(seekBar.max)}"
+                    timeElapsedText.text = formatTime(progress)
+                    timeTotalText.text = formatTime(seekBar.max)
                     nowPlayingText.text = currentFiles[currentIndex].name
                 }
             }
@@ -157,35 +222,54 @@ class MainActivity : AppCompatActivity() {
         })
 
         PlaybackService.onTrackComplete = {
-            isPlaying = false
-            playPauseBtn.setImageResource(R.drawable.ic_play)
-            if (currentIndex < currentFiles.size - 1) {
-                playTrackAt(currentIndex + 1)
-            } else {
-                nowPlayingText.text = "播放完毕"
-                timeText.text = ""
-                PlaybackService.clearProgress()
+            when (playMode) {
+                PlaybackStore.PLAY_MODE_REPEAT_ONE -> {
+                    if (currentIndex >= 0 && currentIndex < currentFiles.size) {
+                        playTrackAt(currentIndex, 0)
+                    }
+                }
+                PlaybackStore.PLAY_MODE_STOP_AFTER_CURRENT -> {
+                    isPlaying = false
+                    savedPositionMs = 0
+                    seekBar.progress = 0
+                    timeElapsedText.text = "0:00"
+                    syncPlayStateUi("播完已暂停")
+                    PlaybackService.clearProgress()
+                }
+                else -> {
+                    if (currentIndex < currentFiles.size - 1) {
+                        playTrackAt(currentIndex + 1)
+                    } else {
+                        isPlaying = false
+                        syncPlayStateUi("播放完毕")
+                        timeElapsedText.text = "0:00"
+                        timeTotalText.text = "0:00"
+                        PlaybackService.clearProgress()
+                    }
+                }
             }
         }
         PlaybackService.onTrackError = {
             isPlaying = false
-            playPauseBtn.setImageResource(R.drawable.ic_play)
+            syncPlayStateUi("播放出错")
             nowPlayingText.text = "播放出错，请重试"
-            timeText.text = ""
+            timeElapsedText.text = "0:00"
+            timeTotalText.text = "0:00"
         }
         PlaybackService.onSpeedUnsupported = {
             applySpeedUi(PlaybackStore.getSpeed())
             Toast.makeText(this, "设备不支持该倍速，已恢复 1×", Toast.LENGTH_SHORT).show()
         }
-        // 外部暂停（蓝牙断开/锁屏/通知栏）时同步按钮图标为三角形
+        // 外部暂停（蓝牙断开/锁屏/通知栏）时同步按钮图标与列表状态
         PlaybackService.onPlaybackPaused = {
             isPlaying = false
-            playPauseBtn.setImageResource(R.drawable.ic_play)
+            syncPlayStateUi()
         }
         updateHandler.post(updateRunnable)
 
         if (!Environment.isExternalStorageManager()) {
             requestAllFilesAccess()
+            updateEmptyStateVisibility()
         } else {
             autoLoadSavedFolder()
         }
@@ -193,7 +277,76 @@ class MainActivity : AppCompatActivity() {
         updateRecentFoldersBtnVisibility()
     }
 
-    /** 显示或隐藏"最近"按钮：有最近文件夹时才显示 */
+    /** 统一同步播放按钮、状态徽章与列表播放态图标 */
+    private fun syncPlayStateUi(customLabel: String? = null) {
+        playPauseBtn.setImageResource(if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play)
+        val label = customLabel ?: when {
+            isPlaying -> "正在播放"
+            currentIndex >= 0 -> "已暂停"
+            else -> "未播放"
+        }
+        playStateText.text = label
+        playStateDot.alpha = if (isPlaying) 1.0f else 0.4f
+
+        trackPositionText.text = if (currentIndex >= 0 && currentFiles.isNotEmpty()) {
+            "第 ${currentIndex + 1} / ${currentFiles.size} 首"
+        } else {
+            ""
+        }
+
+        if (trackAdapter.isPlaying != isPlaying || trackAdapter.highlightIndex != currentIndex) {
+            trackAdapter.isPlaying = isPlaying
+            trackAdapter.highlightIndex = currentIndex
+            trackAdapter.notifyDataSetChanged()
+        }
+    }
+
+    /** 刷新连续播放模式文案 */
+    private fun applyPlayModeUi(mode: Int) {
+        playModeText.text = when (mode) {
+            PlaybackStore.PLAY_MODE_REPEAT_ONE -> "单曲循环"
+            PlaybackStore.PLAY_MODE_STOP_AFTER_CURRENT -> "播完暂停"
+            else -> "顺序连播"
+        }
+    }
+
+    /** 控制空状态占位与列表显示 */
+    private fun updateEmptyStateVisibility() {
+        val empty = currentFiles.isEmpty()
+        emptyState.visibility = if (empty) View.VISIBLE else View.GONE
+        trackList.visibility = if (empty) View.GONE else View.VISIBLE
+        locateCurrentBtn.visibility = if (empty) View.GONE else View.VISIBLE
+    }
+
+    /** 快退 / 快进指定毫秒 */
+    private fun skipBy(deltaMs: Int) {
+        val fk = folderKey
+        if (fk == null || currentIndex < 0 || currentIndex >= currentFiles.size) {
+            Toast.makeText(this, "请先选择文件夹", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val dur = if (PlaybackService.hasLivePosition && PlaybackService.duration > 0) {
+            PlaybackService.duration
+        } else {
+            currentDurationMs
+        }
+        val cur = if (PlaybackService.hasLivePosition && PlaybackService.isActive) {
+            PlaybackService.currentPosition
+        } else {
+            savedPositionMs
+        }
+        val target = (cur + deltaMs).coerceIn(0, if (dur > 0) dur else Int.MAX_VALUE)
+        savedPositionMs = target
+        if (dur > 0) {
+            seekBar.max = dur
+            seekBar.progress = target
+            timeElapsedText.text = formatTime(target)
+            timeTotalText.text = formatTime(dur)
+        }
+        PlaybackService.seekTo(this, target, fk, currentFiles[currentIndex].name)
+    }
+
+    /** 显示或隐藏"最近播放"按钮：有最近文件夹时才显示 */
     private fun updateRecentFoldersBtnVisibility() {
         val recent = PlaybackStore.getRecentFolders()
         recentFoldersBtn.visibility = if (recent.isNotEmpty()) View.VISIBLE else View.GONE
@@ -217,12 +370,10 @@ class MainActivity : AppCompatActivity() {
                 if (mp3Count > 0) {
                     Triple(path, dir.name, mp3Count)
                 } else {
-                    // 文件夹还在但没有MP3了，从最近列表中移除
                     PlaybackStore.removeRecentFolder(path)
                     null
                 }
             } else {
-                // 文件夹已不存在，从最近列表中移除
                 PlaybackStore.removeRecentFolder(path)
                 null
             }
@@ -280,6 +431,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         folderPathText.text = "请选择包含MP3文件的文件夹"
+        updateEmptyStateVisibility()
     }
 
     private fun showFolderPicker(currentDir: File) {
@@ -340,6 +492,7 @@ class MainActivity : AppCompatActivity() {
 
         if (files.isEmpty()) {
             Toast.makeText(this, "该文件夹没有MP3文件", Toast.LENGTH_SHORT).show()
+            updateEmptyStateVisibility()
             return
         }
 
@@ -350,11 +503,12 @@ class MainActivity : AppCompatActivity() {
         currentFiles = files
         folderPathText.text = dir.name
         PlaybackStore.saveFolderPath(path)
-        PlaybackStore.addRecentFolder(path)     // 记录到最近列表
-        updateRecentFoldersBtnVisibility()      // 更新按钮可见性
+        PlaybackStore.addRecentFolder(path)
+        updateRecentFoldersBtnVisibility()
 
-        // Get durations for all files
-        val durations = files.map { getMp3Duration(it) }
+        val durationMsList = files.map { getMp3DurationMs(it) }
+        val durations = durationMsList.map { formatTime(it) }
+        val totalMs = durationMsList.sumOf { it.toLong() }
 
         trackAdapter.updateFiles(
             files.map { it.name },
@@ -362,7 +516,8 @@ class MainActivity : AppCompatActivity() {
             durations
         )
 
-        trackCountText.text = "${files.size} 首歌曲"
+        trackCountText.text = "${files.size} 首 · 共 ${formatTotalDuration(totalMs)}"
+        updateEmptyStateVisibility()
 
         val savedFile = PlaybackStore.getSavedFile(path)
         val savedPos = PlaybackStore.getSavedPosition(path)
@@ -370,53 +525,43 @@ class MainActivity : AppCompatActivity() {
         currentIndex = -1
         isPlaying = false
         savedPositionMs = 0
-        playPauseBtn.setImageResource(R.drawable.ic_play)
 
-        if (savedFile != null && savedFile.isNotEmpty()) {
-            val idx = files.indexOfFirst { it.name == savedFile }
-            if (idx >= 0) {
-                currentIndex = idx
-                savedPositionMs = savedPos
-                nowPlayingText.text = files[idx].name
-                timeText.text = "${formatTime(savedPos)}/${durations[idx]}"
-                // 初始化进度条：时长取自文件本身，进度取自磁盘
-                val durMs = getMp3DurationMs(files[idx])
-                currentDurationMs = durMs
-                seekBar.max = durMs
-                seekBar.progress = savedPos
-                Log.i("MainActivity", "SeekBar: max=$durMs, progress=$savedPos")
-                trackAdapter.highlightIndex = idx
-                trackAdapter.notifyDataSetChanged()
-            } else {
-                currentIndex = 0
-                currentDurationMs = getMp3DurationMs(files[0])
-                nowPlayingText.text = files[0].name
-                timeText.text = "0:00/${durations[0]}"
-                trackAdapter.highlightIndex = 0
-                trackAdapter.notifyDataSetChanged()
-            }
+        val targetIdx = if (!savedFile.isNullOrEmpty()) {
+            val found = files.indexOfFirst { it.name == savedFile }
+            if (found >= 0) found else 0
         } else {
-            currentIndex = 0
-            currentDurationMs = getMp3DurationMs(files[0])
-            nowPlayingText.text = files[0].name
-            timeText.text = "0:00/${durations[0]}"
-            trackAdapter.highlightIndex = 0
-            trackAdapter.notifyDataSetChanged()
+            0
         }
+        val restorePos = if (!savedFile.isNullOrEmpty() && files[targetIdx].name == savedFile) savedPos else 0
+
+        currentIndex = targetIdx
+        savedPositionMs = restorePos
+        currentDurationMs = durationMsList[targetIdx]
+        nowPlayingText.text = files[targetIdx].name
+        seekBar.max = currentDurationMs
+        seekBar.progress = restorePos.coerceAtMost(currentDurationMs)
+        timeElapsedText.text = formatTime(restorePos)
+        timeTotalText.text = durations[targetIdx]
+        syncPlayStateUi()
     }
 
     private fun playTrackAt(index: Int, positionMs: Int = 0) {
         if (index < 0 || index >= currentFiles.size) return
         currentIndex = index
-        val trackName = currentFiles[index].name
-        nowPlayingText.text = trackName
         val file = currentFiles[index]
+        val trackName = file.name
+        nowPlayingText.text = trackName
+        val durMs = getMp3DurationMs(file)
+        if (durMs > 0) {
+            currentDurationMs = durMs
+            seekBar.max = durMs
+            seekBar.progress = positionMs.coerceAtMost(durMs)
+            timeElapsedText.text = formatTime(positionMs)
+            timeTotalText.text = formatTime(durMs)
+        }
         PlaybackService.play(this, Uri.fromFile(file), positionMs, trackName)
         isPlaying = true
-        playPauseBtn.setImageResource(R.drawable.ic_pause)
-        trackAdapter.highlightIndex = index
-        trackAdapter.notifyDataSetChanged()
-        // 开播位置由 PlaybackService 写入磁盘，这里不再写
+        syncPlayStateUi()
     }
 
     private fun togglePlayPause() {
@@ -428,16 +573,13 @@ class MainActivity : AppCompatActivity() {
             PlaybackService.pause(this)
             isPlaying = false
             savedPositionMs = PlaybackService.currentPosition
-            // 暂停位置由 PlaybackService 写盘；此处只更新界面用的临时值
-            playPauseBtn.setImageResource(R.drawable.ic_play)
+            syncPlayStateUi()
         } else {
             if (PlaybackService.hasLivePosition) {
-                // 播放器还在（暂停状态）：直接恢复，保留拖动后的位置，不要重建播放器
                 PlaybackService.resume(this)
                 isPlaying = true
-                playPauseBtn.setImageResource(R.drawable.ic_pause)
+                syncPlayStateUi()
             } else {
-                // 进程重建或服务已回收：按磁盘里的最新位置重新开播
                 playTrackAt(currentIndex, savedPositionMs)
             }
         }
@@ -454,12 +596,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun formatTime(ms: Int): String {
-        val totalSec = ms / 1000
+        val totalSec = (ms / 1000).coerceAtLeast(0)
         val h = totalSec / 3600
         val m = (totalSec % 3600) / 60
         val s = totalSec % 60
         return if (h > 0) String.format("%d:%02d:%02d", h, m, s)
         else String.format("%d:%02d", m, s)
+    }
+
+    private fun formatTotalDuration(totalMs: Long): String {
+        val totalMin = (totalMs / 60_000L).coerceAtLeast(0L)
+        val h = totalMin / 60L
+        val m = totalMin % 60L
+        return if (h > 0) "${h}小时${m}分" else "${m}分钟"
     }
 
     /** 按当前档位刷新 5 个 chip 的选中态。倍速是全局设置，切曲/换文件夹不重置 */
@@ -471,26 +620,25 @@ class MainActivity : AppCompatActivity() {
                 if (selected) R.drawable.bg_speed_chip_selected else R.drawable.bg_speed_chip_normal
             )
             chip.setTextColor(
-                if (selected) android.graphics.Color.parseColor("#FFFFFF")
-                else android.graphics.Color.parseColor("#2A6DF7")
+                if (selected) Color.parseColor("#FFFFFF")
+                else Color.parseColor("#1E4FD6")
             )
             chip.isSelected = selected
         }
     }
 
-    /** 点按 ± 调整增益，交给 Service 落盘+应用，界面只更新数字显示 */
+    /** 点按 ± 调整增益，交给 Service 落盘+应用，界面只更新数字与提示状态 */
     private fun adjustGain(delta: Int) {
         val current = PlaybackStore.getGain()
         val next = (current + delta).coerceIn(PlaybackStore.GAIN_MIN_DB, PlaybackStore.GAIN_MAX_DB)
         if (next == current) {
-            Toast.makeText(this, if (delta < 0) "已到最低音量" else "已到最高音量", Toast.LENGTH_SHORT).show()
             return
         }
         PlaybackService.setGain(this, next)
         applyGainUi(next)
     }
 
-    /** 刷新增益数值：+4dB / 0dB / −6dB */
+    /** 刷新增益数值、边界禁用态、归零提示和高增益警告条 */
     private fun applyGainUi(db: Int) {
         val text = when {
             db > 0 -> "+$db dB"
@@ -498,40 +646,64 @@ class MainActivity : AppCompatActivity() {
             else -> "0 dB"
         }
         gainValueText.text = text
+
+        val atMin = db <= PlaybackStore.GAIN_MIN_DB
+        val atMax = db >= PlaybackStore.GAIN_MAX_DB
+        gainMinusBtn.isEnabled = !atMin
+        gainMinusBtn.alpha = if (atMin) 0.4f else 1.0f
+        gainPlusBtn.isEnabled = !atMax
+        gainPlusBtn.alpha = if (atMax) 0.4f else 1.0f
+
+        if (db > SAFE_GAIN_WARN_DB) {
+            gainWarningBanner.visibility = View.VISIBLE
+            gainResetBtn.setBackgroundResource(R.drawable.bg_gain_reset_warning)
+            gainValueText.setTextColor(Color.parseColor("#92400E"))
+            gainHintText.setTextColor(Color.parseColor("#92400E"))
+            gainHintText.text = if (atMax) "已达上限 · 点击归零" else "高增益 · 点击归零"
+        } else {
+            gainWarningBanner.visibility = View.GONE
+            gainResetBtn.setBackgroundResource(R.drawable.bg_speed_chip_normal)
+            gainValueText.setTextColor(Color.parseColor("#1E4FD6"))
+            gainHintText.setTextColor(Color.parseColor("#4E5268"))
+            gainHintText.text = if (atMin) "已达下限 · 点击归零" else "-10 ~ +24dB · 点击归零"
+        }
     }
 
     /**
      * 界面只负责恢复显示，绝不写进度。
-     * 冷启动后播放器实例为空、内存位置为 0，任何在这里写盘的动作
-     * 都会把 SharedPreferences 里正确的进度覆盖掉。
      */
     override fun onResume() {
         super.onResume()
         applySpeedUi(PlaybackStore.getSpeed())
         applyGainUi(PlaybackStore.getGain())
+        playMode = PlaybackStore.getPlayMode()
+        applyPlayModeUi(playMode)
+
         if (PlaybackService.isActive && PlaybackService.hasLivePosition && currentIndex >= 0 && currentIndex < currentFiles.size) {
             isPlaying = true
-            playPauseBtn.setImageResource(R.drawable.ic_pause)
             val pos = PlaybackService.currentPosition
             val dur = PlaybackService.duration
             if (dur > 0) {
+                currentDurationMs = dur
                 seekBar.max = dur
                 seekBar.progress = pos
-                timeText.text = "${formatTime(pos)}/${formatTime(dur)}"
+                timeElapsedText.text = formatTime(pos)
+                timeTotalText.text = formatTime(dur)
             }
             nowPlayingText.text = currentFiles[currentIndex].name
+            syncPlayStateUi()
         } else if (currentIndex >= 0 && currentIndex < currentFiles.size) {
-            // 暂停或进程重建：进度只从磁盘读取，时长从文件读取
             isPlaying = false
-            playPauseBtn.setImageResource(R.drawable.ic_play)
             val savedPos = folderKey?.let { PlaybackStore.getSavedPosition(it) } ?: 0
             savedPositionMs = savedPos
             if (currentDurationMs > 0) {
                 seekBar.max = currentDurationMs
                 seekBar.progress = savedPos.coerceAtMost(currentDurationMs)
-                timeText.text = "${formatTime(savedPos)}/${formatTime(currentDurationMs)}"
+                timeElapsedText.text = formatTime(savedPos)
+                timeTotalText.text = formatTime(currentDurationMs)
             }
             nowPlayingText.text = currentFiles[currentIndex].name
+            syncPlayStateUi()
         }
     }
 
@@ -541,5 +713,6 @@ class MainActivity : AppCompatActivity() {
         PlaybackService.onTrackComplete = null
         PlaybackService.onTrackError = null
         PlaybackService.onSpeedUnsupported = null
+        PlaybackService.onPlaybackPaused = null
     }
 }

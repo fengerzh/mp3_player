@@ -10,6 +10,12 @@ object PlaybackStore {
     private const val MAX_RECENT_FOLDERS = 10
     private const val KEY_PLAYBACK_SPEED = "playback_speed"
     private const val KEY_VOLUME_GAIN = "volume_gain_db"
+    private const val KEY_PLAY_MODE = "play_mode"
+
+    /** 连续播放模式 */
+    const val PLAY_MODE_SEQUENTIAL = 0
+    const val PLAY_MODE_REPEAT_ONE = 1
+    const val PLAY_MODE_STOP_AFTER_CURRENT = 2
 
     /** 音量增益范围（dB）与步进，界面与 Service 共用同一套边界 */
     const val GAIN_MIN_DB = -10
@@ -100,6 +106,18 @@ object PlaybackStore {
             saveGain(0)
             0
         }
+    }
+
+    // ===== 播放模式 =====
+
+    fun savePlayMode(mode: Int) {
+        val safeMode = if (mode in PLAY_MODE_SEQUENTIAL..PLAY_MODE_STOP_AFTER_CURRENT) mode else PLAY_MODE_SEQUENTIAL
+        prefs.edit().putInt(KEY_PLAY_MODE, safeMode).commit()
+    }
+
+    fun getPlayMode(): Int {
+        val v = prefs.getInt(KEY_PLAY_MODE, PLAY_MODE_SEQUENTIAL)
+        return if (v in PLAY_MODE_SEQUENTIAL..PLAY_MODE_STOP_AFTER_CURRENT) v else PLAY_MODE_SEQUENTIAL
     }
 
     // ===== 最近播放过的文件夹 =====
